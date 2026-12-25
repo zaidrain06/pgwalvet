@@ -1,0 +1,14 @@
+[package]
+name = "pgwalvet-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-Postgres binary PostgreSQL 8KB heap page, FNV-1a checksum, MVCC tuple & WAL CRC32C inspector"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest = "1.5"

@@ -1,0 +1,15 @@
+[package]
+name = "pgwalvet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI inspector for PostgreSQL 8KB heap pages, FNV-1a checksums, MVCC bloat, and WAL CRC32C streams"
+
+[[bin]]
+name = "pgwalvet"
+path = "src/main.rs"
+
+[dependencies]
+pgwalvet-core = { path = "../pgwalvet-core" }
+serde_json.workspace = true
