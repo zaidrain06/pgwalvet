@@ -3,7 +3,11 @@
 **Zero-Postgres binary PostgreSQL 8KB heap page, SIMD FNV-1a data checksum, MVCC tuple header, and WAL Castagnoli CRC-32C inspector in Rust (CLI + SARIF 2.1.0 + Live WebAssembly Memory Grid Simulator).**
 
 - **Live WebAssembly 8KB Memory Grid & WAL Simulator:** [https://zaidrain06.github.io/pgwalvet/](https://zaidrain06.github.io/pgwalvet/)
-- **Companion DDL Lock Analyzer (`Go`):** [pglockvet](https://github.com/zaidrain06/pglockvet)
+- **Architecture & Empirical PG 16.16 Deep-Dive (`525.7 MiB/s` WAL & `2,699`-Block `pageinspect` Parity):** [https://zaidrain06.github.io/pgwalvet.html](https://zaidrain06.github.io/pgwalvet.html)
+- **PostgreSQL Systems Engineering Suite:**
+  - Migration-Time (`Go`): [pglockvet](https://github.com/zaidrain06/pglockvet) — Catalog-aware DDL lock-queue impact analyzer
+  - Storage-Time (`Rust`): **pgwalvet** — Binary 8KB heap page, SIMD FNV-1a checksum, MVCC & WAL CRC-32C inspector
+  - Runtime / Wire-Time (`Rust` + `Tokio`): [pgwire-fault](https://github.com/zaidrain06/pgwire-fault) — L7 `pgwire` v3 SQLSTATE fault injection & pool resilience proxy
 
 ---
 
@@ -46,6 +50,16 @@ pgwalvet: Heap Relation (8192 bytes, 1 pages)
 $ pgwalvet inspect fixtures/pg16_wal_64k.wal --format text
 pgwalvet: WAL Segment (PostgreSQL 16 / magic=0xD113, tli=1, start_lsn=0/01000000, pages=8, records=9, valid_crc=9, invalid_crc=0)
 ```
+
+### Empirical Benchmark (100,000-Row PostgreSQL 16.16 Table & 16 MiB WAL Segment)
+
+| Metric / Invariant | PostgreSQL 16 (`pageinspect` / `pg_checksums`) | `pgwalvet v0.1.0` (Offline Binary Scan) |
+| :--- | :--- | :--- |
+| Relation Size & 8 KB Blocks | `22,110,208 B` (`2,699` blocks) | `22,110,208 B` (`2,699` blocks — **Exact Match**) |
+| 32-Lane SIMD FNV-1a Checksums | `2,699 / 2,699` valid (`0` bad; Blk 0=`0x55ff`, Blk 42=`0x2b16`) | `2,699 / 2,699` valid (Blk 0=`0x55ff`, Blk 42=`0x2b16`) |
+| Line Pointers & HOT Chains | `125,000` line pointers (`8` redirects, `6,248` HOT-updated, `6,256` heap-only) | `125,000` line pointers (`8` redirects, `6,248` HOT-updated, `6,256` heap-only) |
+| 22.1 MB Heap Scan Speed | Requires running Postgres server | **`253.09 ms` median (`83.3 MiB/s`)**, zero server |
+| 16.0 MiB `pg_wal` Segment (`0xD113`) | `2,048` WAL pages | **`90,475 / 90,475` Castagnoli CRC-32C valid in `30.44 ms` (`525.7 MiB/s`)** |
 
 ## Workspace Architecture
 
