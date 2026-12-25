@@ -1,0 +1,4 @@
+docs/* linguist-vendored
+docs/**/* linguist-vendored
+fixtures/* linguist-vendored
+fixtures/**/* linguist-vendored
