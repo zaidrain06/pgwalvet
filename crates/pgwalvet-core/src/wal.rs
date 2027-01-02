@@ -40,6 +40,7 @@ pub struct WalSegmentReport {
     pub records_decoded: usize,
     pub valid_crc_records: usize,
     pub invalid_crc_records: usize,
+    pub fpi_records: usize,
     pub records: Vec<WalRecordSummary>,
 }
 
@@ -147,6 +148,7 @@ pub fn inspect_wal_segment(bytes: &[u8]) -> (WalSegmentReport, Vec<Diagnostic>) 
     let mut records = Vec::new();
     let mut valid_crc_records = 0usize;
     let mut invalid_crc_records = 0usize;
+    let mut fpi_records = 0usize;
 
     let mut assembling: Option<(u64, usize, usize, Vec<u8>)> = None;
     let mut prev_record_lsn: Option<u64> = None;
@@ -174,6 +176,22 @@ pub fn inspect_wal_segment(bytes: &[u8]) -> (WalSegmentReport, Vec<Diagnostic>) 
 
         let p_info = read_u16_le(page, 2);
         let p_lsn = read_u64_le(page, 8);
+        let expected_page_lsn = seg_start_lsn.saturating_add((page_idx * XLOG_BLCKSZ) as u64);
+        if page_idx > 0 && p_lsn != expected_page_lsn {
+            diags.push(Diagnostic {
+                rule_id: "WV105".to_string(),
+                severity: Severity::High,
+                message: format!(
+                    "WAL page {}: Page header xl_pageaddr {} does not match expected segment offset LSN {} (recycled/stale WAL page)",
+                    page_idx,
+                    format_lsn(p_lsn),
+                    format_lsn(expected_page_lsn)
+                ),
+                offset: page_off + 8,
+                block_number: page_idx as u32,
+            });
+            break;
+        }
         let p_rem_len = read_u32_le(page, 16) as usize;
         let hdr_len = if (p_info & XLP_LONG_HEADER) != 0 {
             LONG_PAGE_HDR_LEN
@@ -199,6 +217,7 @@ pub fn inspect_wal_segment(bytes: &[u8]) -> (WalSegmentReport, Vec<Diagnostic>) 
                         &mut prev_record_lsn,
                         &mut valid_crc_records,
                         &mut invalid_crc_records,
+                        &mut fpi_records,
                         &mut records,
                         &mut diags,
                     );
@@ -246,6 +265,7 @@ pub fn inspect_wal_segment(bytes: &[u8]) -> (WalSegmentReport, Vec<Diagnostic>) 
                     &mut prev_record_lsn,
                     &mut valid_crc_records,
                     &mut invalid_crc_records,
+                    &mut fpi_records,
                     &mut records,
                     &mut diags,
                 );
@@ -271,6 +291,7 @@ pub fn inspect_wal_segment(bytes: &[u8]) -> (WalSegmentReport, Vec<Diagnostic>) 
             records_decoded: valid_crc_records + invalid_crc_records,
             valid_crc_records,
             invalid_crc_records,
+            fpi_records,
             records,
         },
         diags,
@@ -287,6 +308,7 @@ fn finalize_wal_record(
     prev_record_lsn: &mut Option<u64>,
     valid_crc: &mut usize,
     invalid_crc: &mut usize,
+    fpi_count: &mut usize,
     out: &mut Vec<WalRecordSummary>,
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -339,6 +361,9 @@ fn finalize_wal_record(
     }
 
     let has_fpi_hint = rec.len() > 26 && rec[24] <= 32 && (rec[25] & 0x10) != 0;
+    if crc_ok && has_fpi_hint {
+        *fpi_count += 1;
+    }
 
     if out.len() < 256 {
         out.push(WalRecordSummary {

@@ -1,0 +1,114 @@
+name: 'pgwalvet - Binary PostgreSQL 8KB Heap & WAL Integrity Auditor'
+description: 'Zero-Postgres binary PostgreSQL 8KB heap page checksum, MVCC/HOT/XID wraparound, and pg_wal CRC-32C inspector with SARIF 2.1.0.'
+author: 'Omer Said Yagmur (zaidrain06)'
+branding:
+  icon: 'hard-drive'
+  color: 'blue'
+
+inputs:
+  artifact-file:
+    description: 'Path to PostgreSQL 8KB heap/index relation file or pg_wal segment'
+    required: true
+  format:
+    description: 'Output format (text, json, sarif)'
+    required: false
+    default: 'text'
+  start-block:
+    description: 'Starting PostgreSQL block number for checksum folding'
+    required: false
+    default: '0'
+  strict:
+    description: 'Fail on Medium/Low storage warnings in addition to High/Critical corruption'
+    required: false
+    default: 'false'
+  sarif-file:
+    description: 'Optional file path to write SARIF 2.1.0 report'
+    required: false
+    default: ''
+  version:
+    description: 'Release version tag (vX.Y.Z or latest)'
+    required: false
+    default: 'v0.2.0'
+
+outputs:
+  exit-code:
+    description: 'Exit code of pgwalvet'
+    value: ${{ steps.run.outputs.exit_code }}
+  sarif-file:
+    description: 'Generated SARIF 2.1.0 path'
+    value: ${{ steps.run.outputs.sarif_file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install pgwalvet
+      shell: bash
+      run: |
+        RAW_OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+        ARCH=$(uname -m)
+        BIN_NAME="pgwalvet"
+        ASSET=""
+        case "$RAW_OS" in
+          linux*)
+            if [ "$ARCH" = "x86_64" ] || [ "$ARCH" = "amd64" ]; then
+              ASSET="pgwalvet-linux-amd64"
+            fi
+            ;;
+          darwin*)
+            if [ "$ARCH" = "arm64" ] || [ "$ARCH" = "aarch64" ]; then
+              ASSET="pgwalvet-darwin-arm64"
+            fi
+            ;;
+          mingw*|msys*|cygwin*)
+            ASSET="pgwalvet-windows-amd64.exe"
+            BIN_NAME="pgwalvet.exe"
+            ;;
+        esac
+
+        VER="${{ inputs.version }}"
+        BIN_DIR="$RUNNER_TEMP/pgwalvet-bin"
+        mkdir -p "$BIN_DIR"
+
+        DOWNLOADED=0
+        if [ -n "$ASSET" ]; then
+          if [ "$VER" = "latest" ]; then
+            URL="https://github.com/zaidrain06/pgwalvet/releases/latest/download/${ASSET}"
+          else
+            URL="https://github.com/zaidrain06/pgwalvet/releases/download/${VER}/${ASSET}"
+          fi
+          if curl -fsSL "$URL" -o "$BIN_DIR/$BIN_NAME"; then
+            chmod +x "$BIN_DIR/$BIN_NAME" || true
+            DOWNLOADED=1
+          fi
+        fi
+
+        if [ "$DOWNLOADED" -eq 0 ]; then
+          cargo build --release --manifest-path "${{ github.action_path }}/Cargo.toml" -p pgwalvet
+          cp "${{ github.action_path }}/target/release/$BIN_NAME" "$BIN_DIR/$BIN_NAME"
+        fi
+        echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+    - name: Run pgwalvet
+      id: run
+      shell: bash
+      env:
+        INPUT_FILE: ${{ inputs.artifact-file }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_START_BLOCK: ${{ inputs.start-block }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_SARIF: ${{ inputs.sarif-file }}
+      run: |
+        ARGS=("inspect" "$INPUT_FILE" "--format" "$INPUT_FORMAT" "--start-block" "$INPUT_START_BLOCK")
+        if [ "$INPUT_STRICT" = "true" ]; then
+          ARGS+=("--strict")
+        fi
+        if [ -n "$INPUT_SARIF" ]; then
+          ARGS+=("--sarif-out" "$INPUT_SARIF")
+        fi
+        set +e
+        pgwalvet "${ARGS[@]}"
+        CODE=$?
+        set -e
+        echo "exit_code=$CODE" >> "$GITHUB_OUTPUT"
+        echo "sarif_file=$INPUT_SARIF" >> "$GITHUB_OUTPUT"
+        exit $CODE

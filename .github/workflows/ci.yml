@@ -23,3 +23,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release -p pgwalvet-wasm --target wasm32-unknown-unknown
+      - name: Test Composite GitHub Action on PG16 Heap & WAL Fixtures
+        uses: ./
+        with:
+          artifact-file: fixtures/pg16_orders_heap.page
+          sarif-file: /tmp/pgwalvet.sarif

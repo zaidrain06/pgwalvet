@@ -198,7 +198,7 @@ export default function App() {
               <div className="flex items-center gap-2.5">
                 <h1 className="font-mono text-xl font-bold tracking-tight text-white">pgwalvet</h1>
                 <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-                  v0.1.0 · Rust + WASM
+                  v0.2.0 · Rust + WASM
                 </span>
               </div>
               <p className="text-xs text-slate-400">{t.subtitle}</p>

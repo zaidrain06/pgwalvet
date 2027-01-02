@@ -17,6 +17,10 @@ pub const HEAP_XMAX_COMMITTED: u16 = 0x0400;
 pub const HEAP_XMAX_INVALID: u16 = 0x0800;
 pub const HEAP_UPDATED: u16 = 0x2000;
 
+pub const HEAP_XMIN_FROZEN: u16 = 0x0300;
+pub const FIRST_NORMAL_XID: u32 = 3;
+pub const XID_WRAPAROUND_WARN_SPAN: u32 = 200_000_000;
+
 pub const HEAP_NATTS_MASK: u16 = 0x07FF;
 pub const HEAP_KEYS_UPDATED: u16 = 0x2000;
 pub const HEAP_HOT_UPDATED: u16 = 0x4000;
@@ -96,6 +100,9 @@ pub struct HeapPageReport {
     pub free_space_bytes: usize,
     pub dead_tuple_bytes: usize,
     pub bloat_ratio_pct: f64,
+    pub oldest_unfrozen_xmin: Option<u32>,
+    pub newest_xid: Option<u32>,
+    pub xid_age_span: u32,
     pub tuples: Vec<TupleReport>,
     pub memory_map: Vec<MemorySpan>,
 }
@@ -152,6 +159,9 @@ pub fn inspect_heap_page(page: &[u8], blkno: u32) -> (HeapPageReport, Vec<Diagno
                 free_space_bytes: BLCKSZ,
                 dead_tuple_bytes: 0,
                 bloat_ratio_pct: 0.0,
+                oldest_unfrozen_xmin: None,
+                newest_xid: None,
+                xid_age_span: 0,
                 tuples: Vec::new(),
                 memory_map: vec![MemorySpan {
                     kind: "uninitialized".to_string(),
@@ -256,6 +266,26 @@ pub fn inspect_heap_page(page: &[u8], blkno: u32) -> (HeapPageReport, Vec<Diagno
     let mut heap_only_tuples = 0usize;
     let mut dead_tuple_bytes = 0usize;
 
+    let mut raw_lp_states = Vec::with_capacity(lp_count);
+    for idx in 0..lp_count {
+        let lp_pos = PAGE_HEADER_SIZE + idx * 4;
+        let raw_item = read_u32_le(page, lp_pos);
+        let lp_flags = ((raw_item >> 15) & 0x03) as u8;
+        let st = match lp_flags {
+            0 => LinePointerState::Unused,
+            1 => LinePointerState::Normal,
+            2 => LinePointerState::Redirect,
+            _ => LinePointerState::Dead,
+        };
+        raw_lp_states.push(st);
+    }
+
+    let mut oldest_unfrozen_xmin: Option<u32> = None;
+    let mut newest_xid: Option<u32> = None;
+    if prune_xid >= FIRST_NORMAL_XID {
+        newest_xid = Some(prune_xid);
+    }
+
     for idx in 0..lp_count {
         let lp_pos = PAGE_HEADER_SIZE + idx * 4;
         let raw_item = read_u32_le(page, lp_pos);
@@ -296,6 +326,25 @@ pub fn inspect_heap_page(page: &[u8], blkno: u32) -> (HeapPageReport, Vec<Diagno
             }
             LinePointerState::Redirect => {
                 redirect_items += 1;
+                let target_idx = lp_off as usize;
+                let valid_redirect = target_idx >= 1
+                    && target_idx <= lp_count
+                    && matches!(
+                        raw_lp_states[target_idx - 1],
+                        LinePointerState::Normal | LinePointerState::Dead
+                    );
+                if !valid_redirect {
+                    diags.push(Diagnostic {
+                        rule_id: "WV006".to_string(),
+                        severity: Severity::High,
+                        message: format!(
+                            "Block {} item #{}: Broken LP_REDIRECT chain (points to item #{}, line_pointer_count={})",
+                            blkno, item_number, lp_off, lp_count
+                        ),
+                        offset: lp_pos,
+                        block_number: blkno,
+                    });
+                }
                 tuples.push(TupleReport {
                     item_number,
                     lp_state,
@@ -382,11 +431,16 @@ pub fn inspect_heap_page(page: &[u8], blkno: u32) -> (HeapPageReport, Vec<Diagno
                 if (infomask & HEAP_HASEXTERNAL) != 0 {
                     flags.push("HEAP_HASEXTERNAL".to_string());
                 }
-                if (infomask & HEAP_XMIN_COMMITTED) != 0 {
-                    flags.push("XMIN_COMMITTED".to_string());
-                }
-                if (infomask & HEAP_XMIN_INVALID) != 0 {
-                    flags.push("XMIN_INVALID".to_string());
+                let is_frozen = (infomask & HEAP_XMIN_FROZEN) == HEAP_XMIN_FROZEN;
+                if is_frozen {
+                    flags.push("XMIN_FROZEN".to_string());
+                } else {
+                    if (infomask & HEAP_XMIN_COMMITTED) != 0 {
+                        flags.push("XMIN_COMMITTED".to_string());
+                    }
+                    if (infomask & HEAP_XMIN_INVALID) != 0 {
+                        flags.push("XMIN_INVALID".to_string());
+                    }
                 }
                 if (infomask & HEAP_XMAX_COMMITTED) != 0 {
                     flags.push("XMAX_COMMITTED".to_string());
@@ -416,13 +470,39 @@ pub fn inspect_heap_page(page: &[u8], blkno: u32) -> (HeapPageReport, Vec<Diagno
                 }
 
                 let lock_only = (infomask & HEAP_XMAX_LOCK_ONLY) != 0;
-                let xmin_aborted = (infomask & HEAP_XMIN_INVALID) != 0;
                 let xmax_empty = xmax == 0 || (infomask & HEAP_XMAX_INVALID) != 0;
                 let xmax_committed_delete = !lock_only
                     && xmax != 0
                     && ((infomask & HEAP_XMAX_COMMITTED) != 0
                         || ctid_offset != item_number
                         || (infomask2 & HEAP_HOT_UPDATED) != 0);
+
+                let xmin_aborted = !is_frozen && (infomask & HEAP_XMIN_INVALID) != 0;
+                if (infomask2 & HEAP_HOT_UPDATED) != 0 && ctid_block == blkno {
+                    let hot_next = ctid_offset as usize;
+                    if hot_next == 0
+                        || hot_next > lp_count
+                        || matches!(raw_lp_states[hot_next - 1], LinePointerState::Unused)
+                    {
+                        diags.push(Diagnostic {
+                            rule_id: "WV006".to_string(),
+                            severity: Severity::High,
+                            message: format!(
+                                "Block {} item #{}: Broken HEAP_HOT_UPDATED ctid link ({},{}) targets invalid/unused line pointer (max={})",
+                                blkno, item_number, ctid_block, ctid_offset, lp_count
+                            ),
+                            offset: start + 12,
+                            block_number: blkno,
+                        });
+                    }
+                }
+
+                if xmin >= FIRST_NORMAL_XID {
+                    newest_xid = Some(newest_xid.map_or(xmin, |cur| cur.max(xmin)));
+                }
+                if xmax >= FIRST_NORMAL_XID {
+                    newest_xid = Some(newest_xid.map_or(xmax, |cur| cur.max(xmax)));
+                }
 
                 let mvcc_status = if xmin_aborted || xmax_committed_delete {
                     dead_tuples += 1;
@@ -438,6 +518,14 @@ pub fn inspect_heap_page(page: &[u8], blkno: u32) -> (HeapPageReport, Vec<Diagno
                     live_tuples += 1;
                     TupleMvccStatus::InFlightOrUnhinted
                 };
+
+                if !matches!(mvcc_status, TupleMvccStatus::Dead)
+                    && !is_frozen
+                    && xmin >= FIRST_NORMAL_XID
+                {
+                    oldest_unfrozen_xmin =
+                        Some(oldest_unfrozen_xmin.map_or(xmin, |cur| cur.min(xmin)));
+                }
 
                 let span_kind = match mvcc_status {
                     TupleMvccStatus::Dead => "dead_tuple",
@@ -510,6 +598,39 @@ pub fn inspect_heap_page(page: &[u8], blkno: u32) -> (HeapPageReport, Vec<Diagno
         });
     }
 
+    let xid_age_span = match (oldest_unfrozen_xmin, newest_xid) {
+        (Some(old_x), Some(new_x)) => {
+            let diff = new_x.wrapping_sub(old_x);
+            if diff < 0x8000_0000 {
+                diff
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    };
+
+    if xid_age_span >= XID_WRAPAROUND_WARN_SPAN {
+        let sev = if xid_age_span >= 1_000_000_000 {
+            Severity::Critical
+        } else {
+            Severity::High
+        };
+        diags.push(Diagnostic {
+            rule_id: "WV007".to_string(),
+            severity: sev,
+            message: format!(
+                "Block {}: Unfrozen live tuple xmin={} lags page horizon xid={} by {} XIDs (autovacuum_freeze_max_age wraparound risk; run VACUUM FREEZE)",
+                blkno,
+                oldest_unfrozen_xmin.unwrap_or(0),
+                newest_xid.unwrap_or(0),
+                xid_age_span
+            ),
+            offset: PAGE_HEADER_SIZE,
+            block_number: blkno,
+        });
+    }
+
     (
         HeapPageReport {
             block_number: blkno,
@@ -537,6 +658,9 @@ pub fn inspect_heap_page(page: &[u8], blkno: u32) -> (HeapPageReport, Vec<Diagno
             free_space_bytes,
             dead_tuple_bytes,
             bloat_ratio_pct: (bloat_ratio_pct * 100.0).round() / 100.0,
+            oldest_unfrozen_xmin,
+            newest_xid,
+            xid_age_span,
             tuples,
             memory_map,
         },

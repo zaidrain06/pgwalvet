@@ -59,6 +59,9 @@ export interface HeapPageReport {
   free_space_bytes: number;
   dead_tuple_bytes: number;
   bloat_ratio_pct: number;
+  oldest_unfrozen_xmin?: number | null;
+  newest_xid?: number | null;
+  xid_age_span?: number;
   tuples: TupleReport[];
   memory_map: MemorySpan[];
 }
@@ -90,6 +93,7 @@ export interface WalSegmentReport {
   records_decoded: number;
   valid_crc_records: number;
   invalid_crc_records: number;
+  fpi_records?: number;
   records: WalRecordSummary[];
 }
 

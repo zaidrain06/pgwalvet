@@ -7,7 +7,7 @@ fn print_usage() {
     eprintln!(
         "pgwalvet v{} - Binary PostgreSQL 8KB Heap Page, Checksum, MVCC & WAL CRC32C Inspector\n\
          Usage:\n  \
-           pgwalvet inspect <file> [--format text|json|sarif] [--start-block N] [--max-bytes N] [--strict]",
+           pgwalvet inspect <file> [--format text|json|sarif] [--sarif-out <file>] [--start-block N] [--max-bytes N] [--strict]",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -32,6 +32,7 @@ fn main() {
     let mut start_block: u32 = 0;
     let mut max_bytes: Option<usize> = None;
     let mut strict = false;
+    let mut sarif_out: Option<String> = None;
 
     let mut i = 2;
     while i < args.len() {
@@ -46,6 +47,10 @@ fn main() {
             }
             "--max-bytes" if i + 1 < args.len() => {
                 max_bytes = args[i + 1].parse().ok();
+                i += 2;
+            }
+            "--sarif-out" if i + 1 < args.len() => {
+                sarif_out = Some(args[i + 1].clone());
                 i += 2;
             }
             "--strict" => {
@@ -131,6 +136,14 @@ fn main() {
                 );
             }
         },
+    }
+
+    if let Some(ref out_file) = sarif_out {
+        let sarif_doc = serde_json::to_string_pretty(&to_sarif(&report, path)).unwrap();
+        if let Err(e) = fs::write(out_file, format!("{sarif_doc}\n")) {
+            eprintln!("Failed to write SARIF file {}: {}", out_file, e);
+            process::exit(2);
+        }
     }
 
     for d in &report.diagnostics {
