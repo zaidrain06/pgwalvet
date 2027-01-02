@@ -114,6 +114,35 @@ fn main() {
                     );
                 }
             }
+            ArtifactKind::BtreeIndex => {
+                if let Some(bt) = &report.btree_index {
+                    println!(
+                        "pgwalvet: B-Tree Index ({} bytes, {} pages: meta={} root={} internal={} leaf={} deleted={} avg_leaf_density={:.2}%)",
+                        report.total_bytes,
+                        bt.total_pages,
+                        bt.meta_pages,
+                        bt.root_pages,
+                        bt.internal_pages,
+                        bt.leaf_pages,
+                        bt.deleted_or_half_dead_pages,
+                        bt.avg_leaf_density_pct
+                    );
+                    for p in &bt.pages {
+                        println!(
+                            "  [Block {}] kind={} level={} LSN={} checksum=0x{:04x} (valid={}) live_keys={} dead_keys={} density={:.2}%",
+                            p.block_number,
+                            p.page_kind,
+                            p.level,
+                            p.lsn,
+                            p.stored_checksum,
+                            p.checksum_valid,
+                            p.live_keys,
+                            p.dead_keys,
+                            p.fill_density_pct
+                        );
+                    }
+                }
+            }
             ArtifactKind::WalSegment => {
                 if let Some(w) = &report.wal_segment {
                     println!(

@@ -3,6 +3,7 @@
 //! `ItemIdData` line pointers, `HeapTupleHeaderData` MVCC flags) and WAL segment
 //! (`XLogPageHeaderData`, `XLogRecord`, Castagnoli CRC-32C) inspector.
 
+pub mod btree;
 pub mod checksum;
 pub mod crc32c;
 pub mod heap;
@@ -37,6 +38,7 @@ pub struct Diagnostic {
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactKind {
     HeapRelation,
+    BtreeIndex,
     WalSegment,
     Unknown,
 }
@@ -46,6 +48,7 @@ pub struct InspectionReport {
     pub kind: ArtifactKind,
     pub total_bytes: usize,
     pub heap_pages: Vec<heap::HeapPageReport>,
+    pub btree_index: Option<btree::BTreeIndexSummary>,
     pub wal_segment: Option<wal::WalSegmentReport>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -59,7 +62,20 @@ pub fn inspect_bytes(bytes: &[u8], start_block_no: u32) -> InspectionReport {
             kind: ArtifactKind::WalSegment,
             total_bytes: bytes.len(),
             heap_pages: Vec::new(),
+            btree_index: None,
             wal_segment: Some(seg),
+            diagnostics: diags,
+        };
+    }
+
+    if btree::looks_like_btree_relation(bytes) {
+        let (bt, diags) = btree::inspect_btree_relation(bytes, start_block_no);
+        return InspectionReport {
+            kind: ArtifactKind::BtreeIndex,
+            total_bytes: bytes.len(),
+            heap_pages: Vec::new(),
+            btree_index: Some(bt),
+            wal_segment: None,
             diagnostics: diags,
         };
     }
@@ -69,6 +85,7 @@ pub fn inspect_bytes(bytes: &[u8], start_block_no: u32) -> InspectionReport {
             kind: ArtifactKind::Unknown,
             total_bytes: bytes.len(),
             heap_pages: Vec::new(),
+            btree_index: None,
             wal_segment: None,
             diagnostics: vec![Diagnostic {
                 rule_id: "WV001".to_string(),
@@ -100,6 +117,7 @@ pub fn inspect_bytes(bytes: &[u8], start_block_no: u32) -> InspectionReport {
         kind: ArtifactKind::HeapRelation,
         total_bytes: bytes.len(),
         heap_pages: pages,
+        btree_index: None,
         wal_segment: None,
         diagnostics,
     }

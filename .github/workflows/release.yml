@@ -51,6 +51,10 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum pgwalvet-* > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*

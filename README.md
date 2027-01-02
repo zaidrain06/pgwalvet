@@ -11,7 +11,7 @@
 - **Architecture & Empirical PG 16.16 Deep-Dive (`525.7 MiB/s` WAL & `2,699`-Block `pageinspect` Parity):** [https://zaidrain06.github.io/pgwalvet.html](https://zaidrain06.github.io/pgwalvet.html)
 - **PostgreSQL Systems Engineering Suite:**
   - Migration-Time (`Go`): [pglockvet](https://github.com/zaidrain06/pglockvet) - Catalog-aware DDL lock-queue & `pg_catalog` health auditor (`PG001-PG012`, `CAT001-CAT007`)
-  - Storage-Time (`Rust`): **pgwalvet** - Binary 8KB heap page, SIMD FNV-1a checksum, MVCC/HOT/XID wraparound & WAL CRC-32C inspector (`WV001-WV007`, `WV101-WV105`)
+  - Storage-Time (`Rust`): **pgwalvet** - Binary 8KB heap page, SIMD FNV-1a checksum, MVCC/HOT/XID wraparound & WAL CRC-32C inspector (`WV001-WV008`, `WV101-WV105`)
   - Runtime / Wire-Time (`Rust` + `Tokio`): [pgwire-fault](https://github.com/zaidrain06/pgwire-fault) - L7 `pgwire` v3 SQLSTATE fault injection & pool resilience proxy
   - Query-Time (`Rust`): [pgplanvet](https://github.com/zaidrain06/pgplanvet) - `EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON)` execution tree & JIT/spill auditor (`PV001-PV010`)
 
@@ -30,6 +30,7 @@ Inspecting corrupted data pages (`torn writes`), verifying offline backup block 
 | **8KB Data Checksum** | `src/include/storage/checksum_impl.h` 32-lane parallel FNV-1a + `blkno` fold | `WV002` torn-page / bit-rot detection |
 | **Heap Page Geometry** | `PageHeaderData` (`pd_lsn`, `pd_lower`, `pd_upper`, `pd_special`, layout v4) | `WV003` / `WV004` corrupt bounds guard |
 | **MVCC, HOT & XID Horizon** | `ItemIdData` (`LP_NORMAL`, `LP_REDIRECT`, `LP_DEAD`) + `HeapTupleHeaderData` (`xmin`, `xmax`, `ctid`, `XMIN_FROZEN`, `HEAP_HOT_UPDATED`, `HEAP_ONLY_TUPLE`) | `WV005` dead-tuple bloat, `WV006` broken HOT/`LP_REDIRECT` chain, `WV007` unfrozen XID wraparound lag |
+| **B-Tree Index Pages (`nbtree.h`)** | `BTMetaPageData` (`0x053162` magic, root/level), `BTPageOpaqueData` (`BTP_LEAF`, `BTP_ROOT`, `BTP_DELETED`, `BTP_INCOMPLETE_SPLIT`), `LP_DEAD` keys & leaf fillfactor density | `WV008` sparse B-Tree index bloat & incomplete page-split detection |
 | **WAL Stream (`pg_wal`)** | `XLogPageHeaderData` (PG 13-18 magic numbers, 8KB `xl_pageaddr` stride, continuation records) + `XLogRecord` Castagnoli CRC-32C & `xl_prev` LSN chain | `WV101`-`WV105` WAL stream & LSN chain integrity |
 | **CI / Security Output** | `text`, structured `json`, and GitHub Code Scanning `SARIF 2.1.0` | Non-zero exit on storage corruption |
 
@@ -50,7 +51,7 @@ pgwalvet inspect ./fixtures/pg16_orders_heap.page --sarif-out pgwalvet.sarif
 
 ```yaml
 - name: Verify PostgreSQL 8KB Heap / WAL Binary Integrity
-  uses: zaidrain06/pgwalvet@v0.2.0
+  uses: zaidrain06/pgwalvet@v0.3.0
   with:
     artifact-file: backups/base_16384_24576
     sarif-file: pgwalvet.sarif
@@ -69,7 +70,7 @@ pgwalvet: WAL Segment (PostgreSQL 16 / magic=0xD113, tli=1, start_lsn=0/01000000
 
 ### Empirical Benchmark (100,000-Row PostgreSQL 16.16 Table & 16 MiB WAL Segment)
 
-| Metric / Invariant | PostgreSQL 16 (`pageinspect` / `pg_checksums`) | `pgwalvet v0.2.0` (Offline Binary Scan) |
+| Metric / Invariant | PostgreSQL 16 (`pageinspect` / `pg_checksums`) | `pgwalvet v0.3.0` (Offline Binary Scan) |
 | :--- | :--- | :--- |
 | Relation Size & 8 KB Blocks | `22,110,208 B` (`2,699` blocks) | `22,110,208 B` (`2,699` blocks — **Exact Match**) |
 | 32-Lane SIMD FNV-1a Checksums | `2,699 / 2,699` valid (`0` bad; Blk 0=`0x55ff`, Blk 42=`0x2b16`) | `2,699 / 2,699` valid (Blk 0=`0x55ff`, Blk 42=`0x2b16`) |

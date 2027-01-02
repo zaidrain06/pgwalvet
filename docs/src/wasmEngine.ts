@@ -98,7 +98,7 @@ export interface WalSegmentReport {
 }
 
 export interface InspectionReport {
-  kind: 'heap_relation' | 'wal_segment' | 'unknown';
+  kind: 'heap_relation' | 'btree_index' | 'wal_segment' | 'unknown';
   total_bytes: number;
   heap_pages: HeapPageReport[];
   wal_segment: WalSegmentReport | null;
